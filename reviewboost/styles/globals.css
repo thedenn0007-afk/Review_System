@@ -1,0 +1,5 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { font-family: 'Outfit', sans-serif; }
+body { background: #f4f6fa; }
+a { text-decoration: none; color: inherit; }
+input, button, textarea { font-family: inherit; }
