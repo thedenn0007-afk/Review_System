@@ -192,6 +192,13 @@ export default function Home() {
 
             <label style={S.label}>Google review link (optional)</label>
             <input style={S.input} placeholder="https://g.page/r/YOUR_PLACE_ID/review" value={form.googleUrl} onChange={(e) => set('googleUrl', e.target.value)} />
+            <p style={{
+              fontSize: '12px', color: '#6b7280',
+              marginTop: '6px', lineHeight: 1.5
+            }}>
+              💡 For best results — search your business on Google → click Reviews tab → copy that URL. 
+              This opens the review box directly for your customers.
+            </p>
 
             <label style={S.label}>Create a 4-digit PIN *</label>
             <input

@@ -3,6 +3,8 @@ import Head from 'next/head'
 import { getPublicBusiness } from '../../lib/db'
 import { generateReview, generateCode, getExpiry, buildCardCanvas } from '../../lib/utils'
 import { readJsonResponse } from '../../lib/server'
+import RewardInterstitial from '../../components/RewardInterstitial'
+import html2canvas from 'html2canvas'
 
 // ── Shared styles ─────────────────────────────────────────────
 const card = { background: '#fff', borderRadius: '24px', padding: '28px 22px', width: '100%', maxWidth: '380px', boxShadow: '0 8px 40px rgba(0,200,150,0.1),0 2px 12px rgba(0,0,0,0.06)' }
@@ -52,6 +54,8 @@ export default function ReviewPage({ business }) {
   const [waClicked, setWaClicked] = useState(false)
   const [googleOpened, setGoogleOpened] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
+  const [showInterstitial, setShowInterstitial] = useState(false)
+  const cardDivRef = useRef(null)
   const textareaRef = useRef(null)
 
   // Auto-select textarea content when step 3 is reached
@@ -82,11 +86,26 @@ export default function ReviewPage({ business }) {
     setStep(3)
   }
 
+  function openInMaps(rawUrl) {
+  // Never modify the URL — pass as-is to preserve #lrd= fragment
+  // which opens the review panel directly on Google
+  const isAndroid = /Android/.test(navigator.userAgent);
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+
+  if (isAndroid) {
+    // Opens Google Maps app directly on Android — always signed in
+    window.location.href = rawUrl;
+  } else {
+    // iOS + Desktop — open in browser so user can sign into Google
+    window.open(rawUrl, '_blank');
+  }
+}
+
   const handleOpenGoogle = () => {
     if (business.google_url) {
-      window.open(business.google_url, '_blank')
+      openInMaps(business.google_url)
     } else {
-      window.open('https://search.google.com/local/writereview', '_blank')
+      openInMaps('https://search.google.com/local/writereview')
     }
     setGoogleOpened(true)
     // Auto-advance to confirmation gate after opening Google
@@ -95,17 +114,12 @@ export default function ReviewPage({ business }) {
 
   const handleConfirmAndProceed = () => {
     if (!confirmed) return
-    setStep(5)
+    setShowInterstitial(true)
   }
 
   const handleShowCard = async () => {
     if (!phone || phone.length !== 10) return
-    // Check if already downloaded
-    const res = await fetch(`/api/business/download?businessId=${business.id}&phone=${phone}`)
-    const { used } = await readJsonResponse(res)
-    setDlState(used ? 'used' : 'ready')
-    setStep(6)
-
+    
     // Save review to DB
     const reviewRes = await fetch('/api/business/review', {
       method: 'POST',
@@ -113,31 +127,53 @@ export default function ReviewPage({ business }) {
       body: JSON.stringify({ businessId: business.id, rating, tags, reviewText: review, phone }),
     })
     await readJsonResponse(reviewRes)
+    
+    // Check if already downloaded
+    const res = await fetch(`/api/business/download?businessId=${business.id}&phone=${phone}`)
+    const { used } = await readJsonResponse(res)
+    setDlState(used ? 'used' : 'ready')
   }
 
   const handleDownload = async () => {
-    if (dlState !== 'ready') return
-    setDlState('downloading')
-    try {
-      const code = generateCode(phone)
-      const expiry = getExpiry(business.expiry_days)
-      const canvas = buildCardCanvas(business.name, business.emoji, business.discount, phone, code, expiry)
-      const link = document.createElement('a')
-      link.download = `reward-${business.id}.png`
-      link.href = canvas.toDataURL('image/png')
-      link.click()
-      // Mark as downloaded in DB
-      const downloadRes = await fetch('/api/business/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ businessId: business.id, phone }),
-      })
-      await readJsonResponse(downloadRes)
-      setDlState('done')
-    } catch (e) {
-      setDlState('ready')
+  try {
+    setDlState('downloading');
+
+    const element = cardDivRef.current;
+    if (!element) {
+      setDlState('ready');
+      return;
     }
+
+    const canvas = await html2canvas(element, {
+      scale: 3,           // 3x resolution — high quality
+      useCORS: true,
+      backgroundColor: null,
+      logging: false
+    });
+
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setDlState('ready');
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `discount-card-${business.name.replace(/\s+/g, '-')}.png`;
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      }, 500);
+      setDlState('done');
+    }, 'image/png', 1.0);
+
+  } catch (err) {
+    console.error('Download error:', err);
+    setDlState('ready');
   }
+}
 
   const handleOwnerWhatsApp = () => {
     if (!business.owner_phone) return
@@ -148,11 +184,24 @@ export default function ReviewPage({ business }) {
     setWaClicked(true)
   }
 
-  const code = phone.length === 10 ? generateCode(phone) : '----'
+  const code = phone && phone.length === 10 ? generateCode(phone) : '----'
+  const formattedPhone = phone && phone.length === 10 ? phone.replace(/(\d{3})(\d{4})(\d{3})/, '$1 $2 $3') : '-- --- ----'
   const expiry = getExpiry(business.expiry_days)
 
   return (
     <>
+      {showInterstitial && (
+        <RewardInterstitial
+          business={business}
+          onContinue={(phone) => {
+            setPhone(phone);
+            setShowInterstitial(false);
+            handleShowCard(); // Save review and set download state
+            setStep(6); // Go directly to card display
+          }}
+        />
+      )}
+      
       <Head>
         <title>Leave a Review — {business.name}</title>
         <meta name="theme-color" content="#f0fff8" />
@@ -282,8 +331,26 @@ export default function ReviewPage({ business }) {
                 </div>
               </div>
               
-              <button style={{ ...primaryBtn(false), marginTop: '12px' }} onClick={handleOpenGoogle}>
-                Open Google Reviews →
+              <button onClick={handleOpenGoogle} style={{
+                width: '100%',
+                padding: '20px 24px',
+                background: 'linear-gradient(135deg, #00C896, #00A0C4)',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '16px',
+                fontSize: '18px',
+                fontWeight: '700',
+                cursor: 'pointer',
+                marginTop: '16px',
+                boxShadow: '0 6px 24px rgba(0,200,150,0.3)',
+                transition: 'all 0.2s'
+              }}>
+                <div style={{ fontSize: '18px', fontWeight: '700' }}>
+                  📍 Tap to open Google Maps & post your review
+                </div>
+                <div style={{ fontSize: '13px', fontWeight: '400', opacity: 0.8, marginTop: '4px' }}>
+                  Come back after posting to collect your reward 🎁
+                </div>
               </button>
               
               <div style={{ fontSize: '11px', color: '#aaa', textAlign: 'center', marginTop: '8px' }}>
@@ -392,10 +459,13 @@ export default function ReviewPage({ business }) {
           )}
 
           {/* STEP 6 — Show card + download */}
-          {step === 6 && phone.length === 10 && (
+          {step === 6 && (
             <div style={{ textAlign: 'center' }}>
               {/* Card visual */}
-              <div style={{ background: 'linear-gradient(145deg,#C9A84C,#F5D07A,#E8B84B,#FFF0A0,#C9A84C)', borderRadius: '22px', padding: '3px', boxShadow: '0 10px 40px rgba(201,168,76,0.4)', marginBottom: '16px', position: 'relative', overflow: 'hidden' }}>
+              <div 
+  ref={cardDivRef}
+  style={{ background: 'linear-gradient(145deg,#C9A84C,#F5D07A,#E8B84B,#FFF0A0,#C9A84C)', borderRadius: '22px', padding: '3px', boxShadow: '0 10px 40px rgba(201,168,76,0.4)', marginBottom: '16px', position: 'relative', overflow: 'hidden' }}
+>
                 <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(108deg,transparent 28%,rgba(255,255,255,0.35) 50%,transparent 72%)', animation: 'shimmer 3s ease-in-out infinite', pointerEvents: 'none' }} />
                 <div style={{ background: 'linear-gradient(160deg,#140e00,#2a1a00,#140e00)', borderRadius: '20px', padding: '20px 18px 16px', position: 'relative', overflow: 'hidden' }}>
                   <div style={{ position: 'absolute', inset: 0, opacity: 0.045, backgroundImage: 'radial-gradient(circle,#F5D07A 1px,transparent 1px)', backgroundSize: '20px 20px', pointerEvents: 'none' }} />
@@ -418,7 +488,7 @@ export default function ReviewPage({ business }) {
                   <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid rgba(201,168,76,0.1)', paddingTop: '10px' }}>
                     <div>
                       <div style={{ fontSize: '9px', color: 'rgba(201,168,76,0.4)', letterSpacing: '1px', textTransform: 'uppercase' }}>Issued to</div>
-                      <div style={{ fontSize: '12px', color: 'rgba(245,208,122,0.7)', fontWeight: '600', marginTop: '2px' }}>+91 {phone.replace(/(\d{3})(\d{4})(\d{3})/, '$1 $2 $3')}</div>
+                      <div style={{ fontSize: '12px', color: 'rgba(245,208,122,0.7)', fontWeight: '600', marginTop: '2px' }}>+91 {formattedPhone}</div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
                       <div style={{ fontSize: '9px', color: 'rgba(201,168,76,0.4)', letterSpacing: '1px', textTransform: 'uppercase' }}>Valid till</div>
@@ -460,6 +530,7 @@ export default function ReviewPage({ business }) {
           )}
         </div>
 
+        
         <style>{`@keyframes shimmer{0%{transform:translateX(-120%)}60%{transform:translateX(120%)}100%{transform:translateX(120%)}} @keyframes bounce{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}`}</style>
       </div>
     </>

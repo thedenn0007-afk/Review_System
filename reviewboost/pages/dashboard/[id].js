@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import Head from 'next/head'
 import { useRouter } from 'next/router'
 import { readJsonResponse } from '../../lib/server'
+import QRCode from 'qrcode'
 
 const EMOJIS = ['🍽', '☕', '🍕', '🍜', '🥗', '🎂', '💈', '🏥', '💪', '🏨', '🛍️', '🍺', '🥩', '🌮', '🍣', '🏪']
 
@@ -152,10 +153,14 @@ export default function Dashboard({ isNew, recoveryCode }) {
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
   const [showNewBanner, setShowNewBanner] = useState(isNew)
+  const [qrReady, setQrReady] = useState(false)
+  const qrCanvasRef = useRef(null)
 
   const authKey = id ? `rb_auth_${id}` : null
   const businessKey = id ? `rb_business_${id}` : null
-  const reviewUrl = typeof window !== 'undefined' ? `${window.location.origin}/r/${id}` : ''
+  const reviewUrl = typeof window !== 'undefined' 
+  ? `${window.location.origin}/r/${id}` 
+  : '';
 
   function persistSession(nextBusiness, enteredPin) {
     if (typeof window === 'undefined' || !authKey || !businessKey) return
@@ -205,6 +210,117 @@ export default function Dashboard({ isNew, recoveryCode }) {
       }
     } catch {}
   }, [authKey, authed, businessKey, id])
+
+  useEffect(() => {
+  if (!business?.id || !reviewUrl) return;
+  if (tab !== 'qr') return; // only run when QR tab is active
+  
+  const canvas = qrCanvasRef.current;
+  if (!canvas) return;
+
+  const timer = setTimeout(() => {
+    QRCode.toCanvas(canvas, reviewUrl, {
+      width: 300,
+      margin: 2,
+      color: { dark: '#000000', light: '#ffffff' },
+      errorCorrectionLevel: 'H'
+    }, (err) => {
+      if (err) console.error('QR error:', err);
+      else setQrReady(true);
+    });
+  }, 300);
+
+  return () => clearTimeout(timer);
+}, [business?.id, reviewUrl, tab]); // added tab here
+
+  async function downloadHighQualityQR() {
+    console.log('Starting high-quality QR download');
+    
+    try {
+      const size = 1200;
+      const padding = 80;
+      const qrSize = size - (padding * 2);
+
+      console.log('Generating QR data URL for:', reviewUrl);
+      const qrDataUrl = await QRCode.toDataURL(reviewUrl, {
+        width: qrSize,
+        margin: 2,
+        color: { dark: '#000000', light: '#ffffff' },
+        errorCorrectionLevel: 'H'
+      });
+
+      console.log('Creating canvas for high-quality QR');
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size + 180;
+      const ctx = canvas.getContext('2d');
+
+      // White background
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Border
+      ctx.strokeStyle = '#e5e7eb';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
+
+      // Business name
+      ctx.fillStyle = '#111827';
+      ctx.font = `bold ${Math.round(size * 0.045)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        business.emoji ? `${business.emoji} ${business.name}` : business.name,
+        size / 2, 72
+      );
+
+      // Instruction
+      ctx.fillStyle = '#6b7280';
+      ctx.font = `${Math.round(size * 0.025)}px system-ui, sans-serif`;
+      ctx.fillText('Scan to leave us a Google review & get a reward 🎁', size / 2, 115);
+
+      // QR code
+      console.log('Drawing QR code on canvas');
+      const qrImg = new Image();
+      await new Promise((resolve, reject) => {
+        qrImg.onload = resolve;
+        qrImg.onerror = reject;
+        qrImg.src = qrDataUrl;
+      });
+      ctx.drawImage(qrImg, padding, 140, qrSize, qrSize);
+
+      // URL below
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = `${Math.round(size * 0.018)}px monospace`;
+      ctx.fillText(reviewUrl, size / 2, size + 100);
+
+      // Tagline
+      ctx.fillStyle = '#d1d5db';
+      ctx.font = `${Math.round(size * 0.02)}px system-ui, sans-serif`;
+      ctx.fillText('Leave a review — get a reward 🎁', size / 2, size + 148);
+
+      // Download
+    console.log('Creating download link');
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        alert('Failed to generate QR image, please try again');
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${business.name.replace(/\s+/g, '-')}-review-QR.png`;
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      }, 500);
+    }, 'image/png', 1.0);
+    } catch (error) {
+      console.error('Error downloading QR:', error);
+      alert('Failed to download QR code. Please try again.');
+    }
+  }
 
   async function handleSave() {
     setSaving(true)
@@ -329,14 +445,32 @@ export default function Dashboard({ isNew, recoveryCode }) {
             <div style={{ background: '#fff', borderRadius: '20px', padding: '24px', boxShadow: '0 2px 20px rgba(0,0,0,0.06)', textAlign: 'center' }}>
               <div style={{ fontSize: '15px', fontWeight: '700', color: '#1a1a2e', marginBottom: '6px' }}>Your Review Link & QR</div>
               <div style={{ fontSize: '12px', color: '#999', marginBottom: '20px' }}>Share this link or print the QR code</div>
-              <div style={{ width: '180px', height: '180px', margin: '0 auto 16px', border: '2px solid #f0f0f0', borderRadius: '16px', overflow: 'hidden' }}>
-                <img src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(reviewUrl)}&bgcolor=ffffff&color=1a1a2e`} alt="QR Code" width={180} height={180} style={{ display: 'block' }} />
-              </div>
+              <canvas
+                ref={qrCanvasRef}
+                width={300}
+                height={300}
+                style={{ borderRadius: '8px', display: 'block', margin: '0 auto' }}
+              />
               <div style={{ background: '#f8f8f8', borderRadius: '12px', padding: '12px 14px', marginBottom: '14px', fontSize: '13px', color: '#555', wordBreak: 'break-all', textAlign: 'left' }}>{reviewUrl}</div>
               <div style={{ display: 'flex', gap: '10px' }}>
                 <button onClick={copyLink} style={{ flex: 1, padding: '13px', background: 'linear-gradient(135deg,#1a1a2e,#2d2d44)', color: '#fff', border: 'none', borderRadius: '12px', fontSize: '14px', fontWeight: '600', cursor: 'pointer' }}>Copy Link</button>
-                <a href={`https://api.qrserver.com/v1/create-qr-code/?size=600x600&data=${encodeURIComponent(reviewUrl)}`} download="qr-code.png" target="_blank" rel="noreferrer" style={{ flex: 1, padding: '13px', background: '#f5f5f5', color: '#444', border: 'none', borderRadius: '12px', fontSize: '14px', fontWeight: '600', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>Save QR</a>
               </div>
+              <button
+                onClick={downloadHighQualityQR}
+                disabled={!qrReady}
+                style={{
+                  marginTop: '16px',
+                  width: '100%',
+                  padding: '12px 24px',
+                  background: '#6366f1', color: '#fff',
+                  border: 'none', borderRadius: '8px',
+                  fontWeight: '600', fontSize: '15px',
+                  cursor: qrReady ? 'pointer' : 'not-allowed',
+                  opacity: qrReady ? 1 : 0.5
+                }}
+              >
+                ⬇ Download high-quality QR (print-ready PNG)
+              </button>
             </div>
           )}
 
